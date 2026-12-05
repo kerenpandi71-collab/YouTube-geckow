@@ -75,12 +75,14 @@ class DownloadService : Service() {
 
     private fun runDownload(url: String, title: String, notificationId: Int, audioUrl: String?): Boolean {
         val dir = appDir()
-        // Mesin utama: yt-dlp (pilih format terbaik + gabung otomatis via ffmpeg)
-        runWithYtDlp(url, title, notificationId, dir)?.let { file ->
-            publishToGallery(file, safeName(title))
-            return file.length() > 0L
+        // Mesin utama untuk video progresif: yt-dlp (file tunggal, tanpa ffmpeg agar APK tetap ringan)
+        if (audioUrl.isNullOrBlank()) {
+            runWithYtDlp(url, title, notificationId, dir)?.let { file ->
+                publishToGallery(file, safeName(title))
+                return file.length() > 0L
+            }
         }
-        // Cadangan: unduhan langsung jika mesin yt-dlp belum siap / gagal
+        // Video adaptif (video+audio terpisah) atau cadangan: unduh langsung + gabung MediaMuxer
         return if (audioUrl.isNullOrBlank()) {
             downloadSingle(url, title, notificationId)
         } else {
@@ -93,8 +95,7 @@ class DownloadService : Service() {
             val safe = safeName(title)
             val request = YoutubeDLRequest(url).apply {
                 addOption("-o", File(dir, "$safe.%(ext)s").absolutePath)
-                addOption("-f", "bestvideo[height<=1080]+bestaudio/best")
-                addOption("--merge-output-format", "mp4")
+                addOption("-f", "best[height<=1080][ext=mp4]/best[height<=1080]/best")
                 addOption("--no-mtime")
                 addOption("--no-playlist")
             }
@@ -104,6 +105,8 @@ class DownloadService : Service() {
             }
             File(dir, "$safe.mp4").takeIf { it.exists() && it.length() > 0L }
                 ?: dir.listFiles { f -> f.name.startsWith(safe) && f.extension == "mp4" }
+                    ?.maxByOrNull { it.lastModified() }
+                ?: dir.listFiles { f -> f.name.startsWith(safe) }
                     ?.maxByOrNull { it.lastModified() }
         } catch (e: Exception) {
             AppErrorLog.record(this, "Unduh yt-dlp", e.message ?: e.toString(), e)
