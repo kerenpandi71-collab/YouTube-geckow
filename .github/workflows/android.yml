@@ -2,7 +2,7 @@ name: Android CI
 
 on:
   push:
-    branches: [ main ]
+    branches: [ main, vibe/desktop-mode-permanent-fedf4e ]
   pull_request:
   workflow_dispatch:
 
