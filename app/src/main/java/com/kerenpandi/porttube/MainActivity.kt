@@ -165,18 +165,16 @@ class MainActivity : AppCompatActivity() {
             }
         }
 
-        val tabTrending = findViewById<TextView>(R.id.tab_trending)
         val tabRecommended = findViewById<TextView>(R.id.tab_recommended)
         val tabMusic = findViewById<TextView>(R.id.tab_music)
         val tabSubs = findViewById<TextView>(R.id.tab_subs)
         val tabGaming = findViewById<TextView>(R.id.tab_gaming)
         val tabLive = findViewById<TextView>(R.id.tab_live)
-        val chips = listOf(tabTrending, tabMusic, tabGaming)
+        val chips = listOf(tabMusic, tabGaming)
         val bottomItems = listOf(tabRecommended, tabLive, tabSubs, btnHistory, btnFavorites)
         tabRecommended.setOnClickListener { markBottom(bottomItems, tabRecommended); loadRecommendedFeed() }
         tabLive.setOnClickListener { markBottom(bottomItems, tabLive); loadLiveFeed() }
         tabSubs.setOnClickListener { markBottom(bottomItems, tabSubs); loadSubscriptions() }
-        tabTrending.setOnClickListener { markActive(chips, tabTrending); setFeed("Trending", "video trending Indonesia") }
         tabMusic.setOnClickListener { markActive(chips, tabMusic); setFeed("trending_music", "musik terbaru") }
         tabGaming.setOnClickListener { markActive(chips, tabGaming); setFeed("trending_gaming", "gaming terbaru") }
 
@@ -350,8 +348,10 @@ class MainActivity : AppCompatActivity() {
 
             // Rekomendasi personal dibatasi jumlahnya supaya tidak jadi gema
             // (kalau nonton musik, beranda jadi musik semua; sering musik luar).
+            val music = Regex("musik|lagu|song|music|lyrics|lirik|karaoke|official mv|\\bmv\\b|vevo|remix", RegexOption.IGNORE_CASE)
             val personal = merged.values
                 .sortedByDescending { recommendationScores[it.url] ?: 0.0 }
+                .filter { !music.containsMatchIn(it.name) }
                 .take(12)
 
             // Konten Indonesia untuk keberagaman beranda: trending lokal + live gaming lokal.
@@ -360,7 +360,7 @@ class MainActivity : AppCompatActivity() {
                 val qh = ServiceList.YouTube.searchQHFactory.fromQuery("trending indonesia hari ini")
                 SearchInfo.getInfo(ServiceList.YouTube, qh).relatedItems
                     .filterIsInstance<StreamInfoItem>()
-                    .filter { !watchedUrls.contains(it.url) }
+                    .filter { !watchedUrls.contains(it.url) && !music.containsMatchIn(it.name) }
                     .forEach { localTrending.putIfAbsent(it.url, it) }
             } catch (e: Exception) {
                 AppErrorLog.record(this@MainActivity, "Trending lokal", e.message ?: e.toString(), e)

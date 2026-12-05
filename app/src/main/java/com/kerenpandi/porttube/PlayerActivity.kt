@@ -567,6 +567,10 @@ class PlayerActivity : PipActivity() {
             .sortedBy { it.height }
             .forEach { byHeight[it.height] = Pair(it.content ?: return@forEach, audio?.content) }
         info.videoStreams
+            .filter { !it.content.isNullOrEmpty() && it.isVideoOnly && it.format?.mimeType?.contains("mp4") != true && it.height > 0 }
+            .sortedBy { it.height }
+            .forEach { if (!byHeight.containsKey(it.height)) byHeight[it.height] = Pair(it.content ?: return@forEach, audio?.content) }
+        info.videoStreams
             .filter { !it.content.isNullOrEmpty() && !it.isVideoOnly && it.height > 0 }
             .sortedBy { it.height }
             .forEach { byHeight[it.height] = Pair(it.content ?: return@forEach, null) }

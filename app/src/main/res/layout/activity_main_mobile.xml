@@ -140,18 +140,6 @@
                 android:paddingBottom="6dp">
 
                 <TextView
-                    android:id="@+id/tab_trending"
-                    android:layout_width="wrap_content"
-                    android:layout_height="@dimen/tab_height"
-                    android:gravity="center"
-                    android:paddingStart="14dp"
-                    android:paddingEnd="14dp"
-                    android:text="@string/chip_trending"
-                    android:textColor="@color/text_primary"
-                    android:textSize="@dimen/tab_text_size"
-                    android:background="@drawable/bg_chip" />
-
-                <TextView
                     android:id="@+id/tab_music"
                     android:layout_width="wrap_content"
                     android:layout_height="@dimen/tab_height"

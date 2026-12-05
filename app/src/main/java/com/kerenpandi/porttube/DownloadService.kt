@@ -78,16 +78,17 @@ class DownloadService : Service() {
     private fun runDownload(url: String, title: String, notificationId: Int, audioUrl: String?, audioOnly: Boolean, watchUrl: String?): Boolean {
         val dir = appDir()
         if (audioOnly) return downloadSingle(url, title, notificationId, "m4a")
-        // Video progresif: yt-dlp mengunduh dari URL halaman watch (cara pakai yang benar)
-        // dan memilih sendiri format tunggal terbaik; tanpa ffmpeg agar APK tetap ringan.
+        // Video progresif: unduh langsung URL stream dulu (paling cepat & andal);
+        // yt-dlp dari URL halaman watch hanya sebagai jaring pengaman.
         if (audioUrl.isNullOrBlank()) {
+            if (downloadSingle(url, title, notificationId)) return true
             if (!watchUrl.isNullOrBlank()) {
                 runWithYtDlp(watchUrl, title, notificationId, dir, "best[height<=1080][ext=mp4]/best[ext=mp4]/best")?.let { file ->
                     publishToGallery(file, safeName(title))
                     return file.length() > 0L
                 }
             }
-            return downloadSingle(url, title, notificationId)
+            return false
         }
         // Video adaptif: unduh terpisah lalu gabung MediaMuxer; bila gagal,
         // cadangan yt-dlp ambil format tunggal terbaik (kualitas bisa lebih rendah, tapi jalan).
