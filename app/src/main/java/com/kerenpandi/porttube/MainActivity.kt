@@ -40,7 +40,7 @@ class MainActivity : AppCompatActivity() {
     }
 
 
-    private val LIVE_QUERIES = listOf("live", "live indonesia", "live gaming", "esports live")
+    private val LIVE_QUERIES = listOf("live gaming indonesia", "live game sekarang", "esports indonesia live", "mobile legends live")
     @Volatile private var liveMode = false
     @Volatile private var subscriptionsMode = false
     @Volatile private var liveFeedGeneration = 0
@@ -348,9 +348,55 @@ class MainActivity : AppCompatActivity() {
             // Recommendations remain based on related videos from watch history;
             // the regular search fallback below fills an empty result set.
 
-            // Rank by repeated overlap with related-video lists from recent watches,
-            // with a smaller trend boost for discovery and variety.
-            val rankedItems = merged.values.sortedByDescending { recommendationScores[it.url] ?: 0.0 }
+            // Rekomendasi personal dibatasi jumlahnya supaya tidak jadi gema
+            // (kalau nonton musik, beranda jadi musik semua; sering musik luar).
+            val personal = merged.values
+                .sortedByDescending { recommendationScores[it.url] ?: 0.0 }
+                .take(12)
+
+            // Konten Indonesia untuk keberagaman beranda: trending lokal + live gaming lokal.
+            val localTrending = LinkedHashMap<String, InfoItem>()
+            try {
+                val qh = ServiceList.YouTube.searchQHFactory.fromQuery("trending indonesia hari ini")
+                SearchInfo.getInfo(ServiceList.YouTube, qh).relatedItems
+                    .filterIsInstance<StreamInfoItem>()
+                    .filter { !watchedUrls.contains(it.url) }
+                    .forEach { localTrending.putIfAbsent(it.url, it) }
+            } catch (e: Exception) {
+                AppErrorLog.record(this@MainActivity, "Trending lokal", e.message ?: e.toString(), e)
+            }
+            try {
+                val qh = ServiceList.YouTube.searchQHFactory.fromQuery("live gaming indonesia")
+                SearchInfo.getInfo(ServiceList.YouTube, qh).relatedItems
+                    .filterIsInstance<StreamInfoItem>()
+                    .filter { it.streamType == StreamType.LIVE_STREAM && !watchedUrls.contains(it.url) }
+                    .take(4)
+                    .forEach { localTrending.putIfAbsent(it.url, it) }
+            } catch (e: Exception) {
+                AppErrorLog.record(this@MainActivity, "Live gaming lokal", e.message ?: e.toString(), e)
+            }
+
+            // Selang-seling personal vs lokal, maksimal 3 video per channel
+            // agar satu channel musik tidak membanjiri beranda.
+            fun uploaderOf(item: InfoItem) = (item as? StreamInfoItem)?.uploaderName ?: item.name
+            val perUploader = HashMap<String, Int>()
+            val mixed = ArrayList<InfoItem>()
+            val personalQueue = ArrayDeque(personal)
+            val localQueue = ArrayDeque(localTrending.values)
+            while (personalQueue.isNotEmpty() || localQueue.isNotEmpty()) {
+                for (queue in listOf(personalQueue, localQueue)) {
+                    while (queue.isNotEmpty()) {
+                        val candidate = queue.removeFirst()
+                        val count = perUploader[uploaderOf(candidate)] ?: 0
+                        if (count >= 3) continue
+                        perUploader[uploaderOf(candidate)] = count + 1
+                        mixed.add(candidate)
+                        break
+                    }
+                }
+            }
+
+            val rankedItems = mixed
             kioskExtractor = trendExtractor
             searchQuery = null
             nextPage = trendNextPage
@@ -369,9 +415,9 @@ class MainActivity : AppCompatActivity() {
             // no history-based result either, use ordinary search as a safe feed.
             if (items.isEmpty()) {
                 try {
-                    val qh = ServiceList.YouTube.searchQHFactory.fromQuery("video populer terbaru")
+                    val qh = ServiceList.YouTube.searchQHFactory.fromQuery("trending indonesia hari ini")
                     val searchInfo = SearchInfo.getInfo(ServiceList.YouTube, qh)
-                    searchQuery = "video populer terbaru"
+                    searchQuery = "trending indonesia hari ini"
                     kioskExtractor = null
                     nextPage = searchInfo.nextPage
                     val fallbackItems = searchInfo.relatedItems
@@ -435,8 +481,12 @@ class MainActivity : AppCompatActivity() {
                         merged.putIfAbsent(item.url, item)
                     }
                     if (merged.isNotEmpty()) {
-                        val snapshot = merged.values.sortedByDescending {
-                            (it as? StreamInfoItem)?.viewCount ?: -1L
+                        val gaming = Regex("gaming|game|esports|mobile legends|pubg|free fire|valorant|dota|genshin|minecraft|roblox|ff ", RegexOption.IGNORE_CASE)
+                        val snapshot = merged.values.partition {
+                            gaming.containsMatchIn(it.name)
+                        }.let { (g, rest) ->
+                            g.sortedByDescending { (it as? StreamInfoItem)?.viewCount ?: -1L } +
+                                rest.sortedByDescending { (it as? StreamInfoItem)?.viewCount ?: -1L }
                         }
                         runOnUiThread { showItems(snapshot) }
                     }

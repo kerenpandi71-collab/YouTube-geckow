@@ -44,6 +44,7 @@ class DownloadService : Service() {
         val url = intent.getStringExtra(EXTRA_URL) ?: return stop()
         val audioUrl = intent.getStringExtra(EXTRA_AUDIO)
         val audioOnly = intent.getBooleanExtra(EXTRA_AUDIO_ONLY, false)
+        val watchUrl = intent.getStringExtra(EXTRA_WATCH)
         val key = downloadKey(title, url)
         if (activeDownloads.containsKey(key)) {
             stop()
@@ -57,7 +58,7 @@ class DownloadService : Service() {
         Thread {
             var success = false
             try {
-                success = runDownload(url, title, notificationId, audioUrl, audioOnly)
+                success = runDownload(url, title, notificationId, audioUrl, audioOnly, watchUrl)
             } catch (e: Exception) {
                 AppErrorLog.record(this, "Unduh video", e.message ?: e.toString(), e)
             }
@@ -74,30 +75,38 @@ class DownloadService : Service() {
         return START_NOT_STICKY
     }
 
-    private fun runDownload(url: String, title: String, notificationId: Int, audioUrl: String?, audioOnly: Boolean): Boolean {
+    private fun runDownload(url: String, title: String, notificationId: Int, audioUrl: String?, audioOnly: Boolean, watchUrl: String?): Boolean {
         val dir = appDir()
         if (audioOnly) return downloadSingle(url, title, notificationId, "m4a")
-        // Mesin utama untuk video progresif: yt-dlp (file tunggal, tanpa ffmpeg agar APK tetap ringan)
+        // Video progresif: yt-dlp mengunduh dari URL halaman watch (cara pakai yang benar)
+        // dan memilih sendiri format tunggal terbaik; tanpa ffmpeg agar APK tetap ringan.
         if (audioUrl.isNullOrBlank()) {
-            runWithYtDlp(url, title, notificationId, dir)?.let { file ->
+            if (!watchUrl.isNullOrBlank()) {
+                runWithYtDlp(watchUrl, title, notificationId, dir, "best[height<=1080][ext=mp4]/best[ext=mp4]/best")?.let { file ->
+                    publishToGallery(file, safeName(title))
+                    return file.length() > 0L
+                }
+            }
+            return downloadSingle(url, title, notificationId)
+        }
+        // Video adaptif: unduh terpisah lalu gabung MediaMuxer; bila gagal,
+        // cadangan yt-dlp ambil format tunggal terbaik (kualitas bisa lebih rendah, tapi jalan).
+        if (downloadAndMux(url, audioUrl, title, notificationId)) return true
+        if (!watchUrl.isNullOrBlank()) {
+            runWithYtDlp(watchUrl, title, notificationId, dir, "best[height<=1080][ext=mp4]/best[ext=mp4]/best")?.let { file ->
                 publishToGallery(file, safeName(title))
                 return file.length() > 0L
             }
         }
-        // Video adaptif (video+audio terpisah) atau cadangan: unduh langsung + gabung MediaMuxer
-        return if (audioUrl.isNullOrBlank()) {
-            downloadSingle(url, title, notificationId)
-        } else {
-            downloadAndMux(url, audioUrl, title, notificationId)
-        }
+        return false
     }
 
-    private fun runWithYtDlp(url: String, title: String, notificationId: Int, dir: File): File? {
+    private fun runWithYtDlp(url: String, title: String, notificationId: Int, dir: File, format: String): File? {
         return try {
             val safe = safeName(title)
             val request = YoutubeDLRequest(url).apply {
                 addOption("-o", File(dir, "$safe.%(ext)s").absolutePath)
-                addOption("-f", "best[height<=1080][ext=mp4]/best[height<=1080]/best")
+                addOption("-f", format)
                 addOption("--no-mtime")
                 addOption("--no-playlist")
             }
@@ -272,10 +281,12 @@ class DownloadService : Service() {
             .trim().take(80).ifBlank { "video" }
 
     private fun nextFile(dir: File, name: String): File {
+        val base = if (name.contains('.')) name.substringBeforeLast('.') else name
+        val ext = if (name.contains('.')) "." + name.substringAfterLast('.') else ""
         var target = File(dir, name)
         var suffix = 1
         while (target.exists()) {
-            target = File(dir, "${name.removeSuffix(".mp4")} ($suffix).mp4")
+            target = File(dir, "$base ($suffix)$ext")
             suffix++
         }
         return target
@@ -380,15 +391,17 @@ class DownloadService : Service() {
         private const val EXTRA_URL = "extra_url"
         private const val EXTRA_AUDIO = "extra_audio"
         private const val EXTRA_AUDIO_ONLY = "extra_audio_only"
+        private const val EXTRA_WATCH = "extra_watch_url"
         private val activeDownloads = ConcurrentHashMap<String, Int>()
 
         private fun downloadKey(title: String, url: String) = "$title|${url.hashCode()}"
 
-        fun start(context: Context, title: String, url: String, audioUrl: String?) {
+        fun start(context: Context, title: String, url: String, audioUrl: String?, watchUrl: String? = null) {
             val intent = Intent(context, DownloadService::class.java).apply {
                 putExtra(EXTRA_TITLE, title)
                 putExtra(EXTRA_URL, url)
                 putExtra(EXTRA_AUDIO, audioUrl)
+                putExtra(EXTRA_WATCH, watchUrl)
             }
             if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
                 context.startForegroundService(intent)

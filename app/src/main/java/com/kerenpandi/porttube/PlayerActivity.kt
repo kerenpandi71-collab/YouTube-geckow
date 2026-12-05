@@ -596,7 +596,7 @@ class PlayerActivity : PipActivity() {
                 val v = videoUrls[which]
                 val a = audioUrls[which]
                 if (v.isNotEmpty()) {
-                    DownloadService.start(this, info.name, v, a)
+                    DownloadService.start(this, info.name, v, a, videoUrl)
                 } else if (a != null) {
                     DownloadService.startAudio(this, info.name, a)
                 }
