@@ -13,13 +13,19 @@ object GlassBlur {
     // Tampilkan dialog dengan latar kaca + blur asli di belakangnya (Android 12+).
     fun show(builder: AlertDialog.Builder): AlertDialog {
         val dialog = builder.create()
+        dialog.show()
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
             dialog.window?.let { window ->
-                window.setBackgroundDrawableResource(R.drawable.bg_dialog_glass)
-                window.setBackgroundBlurRadius(DIALOG_BLUR_RADIUS)
+                try {
+                    if (window.decorView != null) {
+                        window.setBackgroundDrawableResource(R.drawable.bg_dialog_glass)
+                        window.setBackgroundBlurRadius(DIALOG_BLUR_RADIUS)
+                    }
+                } catch (e: Exception) {
+                    // Blur hanya efek visual; abaikan bila window sedang tidak siap.
+                }
             }
         }
-        dialog.show()
         return dialog
     }
 

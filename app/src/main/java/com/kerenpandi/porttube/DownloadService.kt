@@ -43,6 +43,7 @@ class DownloadService : Service() {
         val title = intent?.getStringExtra(EXTRA_TITLE) ?: return stop()
         val url = intent.getStringExtra(EXTRA_URL) ?: return stop()
         val audioUrl = intent.getStringExtra(EXTRA_AUDIO)
+        val audioOnly = intent.getBooleanExtra(EXTRA_AUDIO_ONLY, false)
         val key = downloadKey(title, url)
         if (activeDownloads.containsKey(key)) {
             stop()
@@ -56,7 +57,7 @@ class DownloadService : Service() {
         Thread {
             var success = false
             try {
-                success = runDownload(url, title, notificationId, audioUrl)
+                success = runDownload(url, title, notificationId, audioUrl, audioOnly)
             } catch (e: Exception) {
                 AppErrorLog.record(this, "Unduh video", e.message ?: e.toString(), e)
             }
@@ -73,8 +74,9 @@ class DownloadService : Service() {
         return START_NOT_STICKY
     }
 
-    private fun runDownload(url: String, title: String, notificationId: Int, audioUrl: String?): Boolean {
+    private fun runDownload(url: String, title: String, notificationId: Int, audioUrl: String?, audioOnly: Boolean): Boolean {
         val dir = appDir()
+        if (audioOnly) return downloadSingle(url, title, notificationId, "m4a")
         // Mesin utama untuk video progresif: yt-dlp (file tunggal, tanpa ffmpeg agar APK tetap ringan)
         if (audioUrl.isNullOrBlank()) {
             runWithYtDlp(url, title, notificationId, dir)?.let { file ->
@@ -114,9 +116,9 @@ class DownloadService : Service() {
         }
     }
 
-    private fun downloadSingle(url: String, title: String, notificationId: Int): Boolean {
+    private fun downloadSingle(url: String, title: String, notificationId: Int, ext: String = "mp4"): Boolean {
         val dir = appDir()
-        val target = nextFile(dir, safeName(title) + ".mp4")
+        val target = nextFile(dir, safeName(title) + "." + ext)
         val partial = File(dir, target.name + ".part")
         fetchToFile(url, partial) { pct, written ->
             updateProgress(title, notificationId, pct.coerceIn(0, 99), written)
@@ -282,17 +284,21 @@ class DownloadService : Service() {
     private fun publishToGallery(file: File, displayName: String) {
         if (Build.VERSION.SDK_INT < 29) return
         try {
+            val isAudio = file.extension == "m4a"
             val values = ContentValues().apply {
-                put(MediaStore.Video.Media.DISPLAY_NAME, "$displayName.mp4")
-                put(MediaStore.Video.Media.MIME_TYPE, "video/mp4")
-                put(MediaStore.Video.Media.RELATIVE_PATH, Environment.DIRECTORY_MOVIES + "/PortTube")
-                put(MediaStore.Video.Media.IS_PENDING, 1)
+                put(MediaStore.MediaColumns.DISPLAY_NAME, file.name)
+                put(MediaStore.MediaColumns.MIME_TYPE, if (isAudio) "audio/mp4" else "video/mp4")
+                put(MediaStore.MediaColumns.RELATIVE_PATH, (if (isAudio) Environment.DIRECTORY_MUSIC else Environment.DIRECTORY_MOVIES) + "/PortTube")
+                put(MediaStore.MediaColumns.IS_PENDING, 1)
             }
-            val uri = contentResolver.insert(MediaStore.Video.Media.EXTERNAL_CONTENT_URI, values) ?: return
+            val uri = contentResolver.insert(
+                if (isAudio) MediaStore.Audio.Media.EXTERNAL_CONTENT_URI else MediaStore.Video.Media.EXTERNAL_CONTENT_URI,
+                values
+            ) ?: return
             contentResolver.openOutputStream(uri)?.use { out ->
                 file.inputStream().use { it.copyTo(out) }
             }
-            val done = ContentValues().apply { put(MediaStore.Video.Media.IS_PENDING, 0) }
+            val done = ContentValues().apply { put(MediaStore.MediaColumns.IS_PENDING, 0) }
             contentResolver.update(uri, done, null, null)
         } catch (e: Exception) {
             AppErrorLog.record(this, "Simpan ke galeri", e.message ?: e.toString(), e)
@@ -373,6 +379,7 @@ class DownloadService : Service() {
         private const val EXTRA_TITLE = "extra_title"
         private const val EXTRA_URL = "extra_url"
         private const val EXTRA_AUDIO = "extra_audio"
+        private const val EXTRA_AUDIO_ONLY = "extra_audio_only"
         private val activeDownloads = ConcurrentHashMap<String, Int>()
 
         private fun downloadKey(title: String, url: String) = "$title|${url.hashCode()}"
@@ -382,6 +389,19 @@ class DownloadService : Service() {
                 putExtra(EXTRA_TITLE, title)
                 putExtra(EXTRA_URL, url)
                 putExtra(EXTRA_AUDIO, audioUrl)
+            }
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+                context.startForegroundService(intent)
+            } else {
+                context.startService(intent)
+            }
+        }
+
+        fun startAudio(context: Context, title: String, url: String) {
+            val intent = Intent(context, DownloadService::class.java).apply {
+                putExtra(EXTRA_TITLE, title)
+                putExtra(EXTRA_URL, url)
+                putExtra(EXTRA_AUDIO_ONLY, true)
             }
             if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
                 context.startForegroundService(intent)

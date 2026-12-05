@@ -556,28 +556,54 @@ class PlayerActivity : PipActivity() {
             toast("Video belum siap")
             return
         }
-        val progressive = info.videoStreams
-            .filter { !it.content.isNullOrEmpty() && !it.isVideoOnly }
-            .maxByOrNull { it.height }
-        if (progressive != null) {
-            DownloadService.start(this, info.name, progressive.content ?: return, null)
-            toast("Unduhan dimulai (${progressive.height}p) — lihat notifikasi")
-            return
-        }
-        // Mayoritas video modern hanya punya stream video & audio terpisah:
-        // unduh keduanya lalu digabung jadi satu MP4 oleh DownloadService.
-        val videoOnly = info.videoStreams
-            .filter { !it.content.isNullOrEmpty() && it.isVideoOnly && it.format?.mimeType?.contains("mp4") == true }
-            .maxByOrNull { it.height }
         val audio = info.audioStreams
             .filter { !it.content.isNullOrEmpty() && it.format?.mimeType?.contains("mp4") == true }
             .maxByOrNull { it.averageBitrate ?: 0 }
-        if (videoOnly != null && audio != null) {
-            DownloadService.start(this, info.name, videoOnly.content ?: return, audio.content)
-            toast("Unduhan dimulai (${videoOnly.height}p + audio) — lihat notifikasi")
-        } else {
-            toast("Video ini tidak punya format unduhan yang didukung")
+
+        // Pasangan kualitas -> (videoUrl, audioUrl). Progresif menang di kualitas sama.
+        val byHeight = LinkedHashMap<Int, Pair<String, String?>>()
+        info.videoStreams
+            .filter { !it.content.isNullOrEmpty() && it.isVideoOnly && it.format?.mimeType?.contains("mp4") == true && it.height > 0 }
+            .sortedBy { it.height }
+            .forEach { byHeight[it.height] = Pair(it.content ?: return@forEach, audio?.content) }
+        info.videoStreams
+            .filter { !it.content.isNullOrEmpty() && !it.isVideoOnly && it.height > 0 }
+            .sortedBy { it.height }
+            .forEach { byHeight[it.height] = Pair(it.content ?: return@forEach, null) }
+
+        val labels = ArrayList<String>()
+        val videoUrls = ArrayList<String>()
+        val audioUrls = ArrayList<String?>()
+        for (h in byHeight.keys.sortedDescending()) {
+            val (v, a) = byHeight[h] ?: continue
+            labels.add("$h p")
+            videoUrls.add(v)
+            audioUrls.add(a)
         }
+        if (audio?.content != null) {
+            labels.add("Audio saja (m4a)")
+            videoUrls.add("")
+            audioUrls.add(audio.content)
+        }
+        if (labels.isEmpty()) {
+            toast("Video ini tidak punya format unduhan yang didukung")
+            return
+        }
+
+        androidx.appcompat.app.AlertDialog.Builder(this)
+            .setTitle("Pilih format unduhan")
+            .setItems(labels.toTypedArray()) { _, which ->
+                val v = videoUrls[which]
+                val a = audioUrls[which]
+                if (v.isNotEmpty()) {
+                    DownloadService.start(this, info.name, v, a)
+                } else if (a != null) {
+                    DownloadService.startAudio(this, info.name, a)
+                }
+                toast("Unduhan dimulai — lihat notifikasi")
+            }
+            .setNegativeButton("Batal", null)
+            .show()
     }
 
     private fun autoplayPrefs() = getSharedPreferences("porttube_player", MODE_PRIVATE)
