@@ -568,12 +568,12 @@ class PlayerActivity : PipActivity() {
         // Progresif (video+audio satu file) dulu: paling andal.
         info.videoStreams
             .filter { !it.content.isNullOrEmpty() && !it.isVideoOnly }
-            .sortedByDescending { it.height }
+            .sortedBy { it.height }
             .forEach { addDownloadOption(labels, videoUrls, audioUrls, ytdlpFlags, qualityLabel(it), it.content, null) }
         // Video terpisah + audio terbaik: digabung saat diunduh.
         info.videoStreams
             .filter { !it.content.isNullOrEmpty() && it.isVideoOnly }
-            .sortedByDescending { it.height }
+            .sortedBy { it.height }
             .forEach { addDownloadOption(labels, videoUrls, audioUrls, ytdlpFlags, qualityLabel(it), it.content, audio?.content) }
         if (audio?.content != null) {
             addDownloadOption(labels, videoUrls, audioUrls, ytdlpFlags, "Audio saja (m4a)", null, audio.content)

@@ -174,9 +174,15 @@ object SubscriptionStore {
         if (rows.isEmpty()) throw IllegalArgumentException("File CSV kosong")
 
         val header = rows.first().map { it.trim().removePrefix("\uFEFF").lowercase() }
-        val hasHeader = header.any { it.contains("channel") || it == "url" }
-        val idIndex = if (hasHeader) header.indexOfFirst { it.contains("channel id") || it == "channelid" } else 0
-        val urlIndex = if (hasHeader) header.indexOfFirst { it.contains("channel url") || it == "url" || it == "channelurl" } else 1
+        val hasHeader = header.any { it.contains("channel") || it.contains("url") || it.contains("judul") || it.contains("title") }
+        // Header Takeout berbeda-beda bahasa: "Channel Id"/"ID Channel", "Channel Url"/"URL Channel", dst.
+        val idIndex = if (hasHeader) {
+            header.indexOfFirst { (it.contains("id") && it.contains("channel")) || it == "channelid" || it == "id" }
+                .takeIf { it >= 0 } ?: 0
+        } else 0
+        val urlIndex = if (hasHeader) {
+            header.indexOfFirst { it.contains("url") || it.contains("link") }.takeIf { it >= 0 } ?: 1
+        } else 1
         val start = if (hasHeader) 1 else 0
 
         val channels = getAll(context).toMutableSet()
@@ -184,7 +190,10 @@ object SubscriptionStore {
         for (row in rows.drop(start)) {
             val rawUrl = row.getOrNull(urlIndex)?.trim().orEmpty()
             val rawId = row.getOrNull(idIndex)?.trim().orEmpty()
-            val url = cleanUrl(rawUrl) ?: channelIdUrl(rawId)
+            val url = cleanUrl(rawUrl)
+                ?: channelIdUrl(rawId)
+                // Cadangan: scan semua sel baris (tahan header bahasa apa pun).
+                ?: row.firstNotNullOfOrNull { cell -> channelIdUrl(cell.trim()) ?: cleanUrl(cell.trim()) }
             if (url != null && channels.add(url)) added++
         }
         require(added > 0) { "Tidak menemukan Channel URL atau Channel ID yang valid di CSV Takeout" }
@@ -232,6 +241,7 @@ object SubscriptionStore {
         var url = raw.trim()
         if (url.isEmpty()) return null
         if (url.startsWith("//")) url = "https:$url"
+        if (url.startsWith("http://")) url = "https://" + url.substring("http://".length)
         if (!(url.startsWith("https://www.youtube.com/") ||
                 url.startsWith("https://youtube.com/") ||
                 url.startsWith("https://m.youtube.com/"))) return null
