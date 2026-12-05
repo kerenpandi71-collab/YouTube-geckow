@@ -7,4 +7,7 @@
     <color name="text_primary">#FFFFFF</color>
     <color name="text_secondary">#AAAAAA</color>
     <color name="thumb_bg">#212121</color>
+    <color name="glass_header">#D9212121</color>
+    <color name="glass_chips">#99212121</color>
+    <color name="glass_nav">#CC212121</color>
 </resources>

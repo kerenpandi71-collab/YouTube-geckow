@@ -113,10 +113,15 @@ class PlaybackService : MediaSessionService() {
 
         fun start(context: Context, title: String) {
             val intent = Intent(context, PlaybackService::class.java)
-            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
-                context.startForegroundService(intent)
-            } else {
-                context.startService(intent)
+            try {
+                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+                    context.startForegroundService(intent)
+                } else {
+                    context.startService(intent)
+                }
+            } catch (e: Exception) {
+                // Android melarang mulai layanan latar saat aplikasi berada di latar
+                // belakang (mis. autoplay). Pemutaran tetap berjalan tanpa layanan.
             }
         }
 

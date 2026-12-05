@@ -24,13 +24,17 @@ import androidx.media3.exoplayer.ExoPlayer
 import androidx.media3.exoplayer.hls.HlsMediaSource
 import androidx.media3.exoplayer.dash.DashMediaSource
 import androidx.media3.exoplayer.source.MediaSource
+import androidx.media3.exoplayer.source.MergingMediaSource
 import androidx.media3.exoplayer.source.ProgressiveMediaSource
 import androidx.media3.ui.PlayerView
 import androidx.recyclerview.widget.LinearLayoutManager
 import androidx.recyclerview.widget.RecyclerView
 import org.schabi.newpipe.extractor.InfoItem
 import org.schabi.newpipe.extractor.ServiceList
+import org.schabi.newpipe.extractor.exceptions.ContentNotAvailableException
+import org.schabi.newpipe.extractor.stream.AudioStream
 import org.schabi.newpipe.extractor.stream.StreamInfo
+import org.schabi.newpipe.extractor.stream.VideoStream
 import java.util.concurrent.Executors
 
 @UnstableApi
@@ -46,19 +50,25 @@ class PlayerActivity : PipActivity() {
     private var currentUploaderUrl: String? = null
     private var currentVideoId: String = ""
     private var playStateListener: Player.Listener? = null
+    private var autoRetryCount = 0
     private val executor = Executors.newSingleThreadExecutor()
     private val historyHandler = Handler(Looper.getMainLooper())
     private var resumePositionMs: Long = 0L
     private val historySaver = object : Runnable {
         override fun run() {
             saveCurrentHistory()
-            historyHandler.postDelayed(this, 5000L)
+            historyHandler.postDelayed(this, 30_000L)
         }
     }
 
     private lateinit var btnLike: TextView
     private lateinit var btnSubscribe: TextView
+    private lateinit var btnQuality: TextView
+    private lateinit var btnAutoplay: TextView
+    private var currentInfo: StreamInfo? = null
+    private var selectedHeight = -1
     private var fullscreenController: PlayerFullscreenController? = null
+    private var gestureController: PlayerGestureController? = null
 
 
     override fun onCreate(savedInstanceState: Bundle?) {
@@ -75,6 +85,23 @@ class PlayerActivity : PipActivity() {
         metaView = findViewById(R.id.tv_player_meta)
         progress = findViewById(R.id.player_progress)
         errorView = findViewById(R.id.tv_player_error)
+
+        gestureController = PlayerGestureController(
+            activity = this,
+            overlay = findViewById(R.id.player_gesture_overlay),
+            indicator = findViewById(R.id.gesture_indicator),
+            seekBy = { delta -> player?.seekTo((player?.currentPosition ?: 0L) + delta) },
+            onToggleController = {
+                if (playerView.isControllerFullyVisible) playerView.hideController()
+                else playerView.showController()
+            }
+        )
+        playerView.setControllerVisibilityListener(object : PlayerView.ControllerVisibilityListener {
+            override fun onVisibilityChanged(visibility: Int) {
+                findViewById<View>(R.id.player_gesture_overlay).visibility =
+                    if (visibility == View.VISIBLE) View.GONE else View.VISIBLE
+            }
+        })
 
         fullscreenController = PlayerFullscreenController(
             activity = this,
@@ -97,9 +124,19 @@ class PlayerActivity : PipActivity() {
 
         btnLike = findViewById(R.id.btn_like)
         btnSubscribe = findViewById(R.id.btn_subscribe)
+        btnQuality = findViewById(R.id.btn_quality)
+        btnAutoplay = findViewById(R.id.btn_autoplay)
+        btnAutoplay.setOnClickListener { toggleAutoplay() }
+        refreshAutoplayUi()
+        AutoplayController.uiCallback = { url, title ->
+            toast("Autoplay: " + title)
+            loadVideo(url)
+        }
         btnLike.setOnClickListener { onLikeClicked() }
         findViewById<TextView>(R.id.btn_share).setOnClickListener { onShareClicked() }
+        findViewById<TextView>(R.id.btn_download).setOnClickListener { onDownloadClicked() }
         btnSubscribe.setOnClickListener { toggleSubscribe() }
+        btnQuality.setOnClickListener { showQualityDialog() }
         findViewById<TextView>(R.id.btn_channel).setOnClickListener { openChannel() }
 
         handleIntent(intent)
@@ -154,63 +191,96 @@ class PlayerActivity : PipActivity() {
     }
 
     private fun loadVideo(url: String) {
+        if (executor.isShutdown || isFinishing || isDestroyed) return
         progress.visibility = View.VISIBLE
         errorView.visibility = View.GONE
         executor.execute {
             var error: String? = null
-            try {
-                val info = StreamInfo.getInfo(ServiceList.YouTube, url)
+            var info: StreamInfo? = null
+            // DNS/jaringan sering drop sesaat: coba ulang ekstraksi 1x sebelum menyerah.
+            for (attempt in 0..1) {
+                try {
+                    info = StreamInfo.getInfo(ServiceList.YouTube, url)
+                    break
+                } catch (e: ContentNotAvailableException) {
+                    error = "Video ini tidak tersedia di YouTube atau dibatasi oleh pemiliknya."
+                    break
+                } catch (e: Exception) {
+                    error = e.message ?: e.toString()
+                    if (attempt == 0 && isTransientNetworkError(e)) {
+                        AppErrorLog.record(this@PlayerActivity, "Ekstraksi video", "Jaringan gangguan, mencoba ulang...", e)
+                        continue
+                    }
+                    AppErrorLog.record(this@PlayerActivity, "Ekstraksi video", error, e)
+                }
+            }
+            val extractedInfo = info
+            if (extractedInfo != null) {
                 runOnUiThread {
-                    titleView.text = info.name
-                    currentUploaderUrl = info.uploaderUrl
+                    titleView.text = extractedInfo.name
+                    currentUploaderUrl = extractedInfo.uploaderUrl
                     getSharedPreferences("porttube_player", MODE_PRIVATE).edit()
-                        .putString("video_title", info.name)
-                        .putString("video_artist", info.uploaderName)
-                        .putString("video_thumbnail", info.thumbnails.maxByOrNull { it.height }?.url.orEmpty())
+                        .putString("video_title", extractedInfo.name)
+                        .putString("video_artist", extractedInfo.uploaderName)
+                        .putString("video_thumbnail", extractedInfo.thumbnails.maxByOrNull { it.height }?.url.orEmpty())
                         .apply()
                     currentVideoId = videoIdOf(url)
+                    AutoplayController.currentUrl = url
+                    selectedHeight = getSharedPreferences("porttube_player", MODE_PRIVATE)
+                        .getInt("preferred_quality_height", -1)
                     refreshLikeUi()
                     refreshSubscribeUi()
-                    val views = if (info.viewCount > 0) VideoAdapter.formatViews(info.viewCount) + " ditonton" else ""
-                    metaView.text = listOfNotNull(info.uploaderName, views.ifEmpty { null })
+                    val views = if (extractedInfo.viewCount > 0) VideoAdapter.formatViews(extractedInfo.viewCount) + " ditonton" else ""
+                    metaView.text = listOfNotNull(extractedInfo.uploaderName, views.ifEmpty { null })
                         .joinToString(" · ")
                     metaView.setOnClickListener {
-                        val up = info.uploaderUrl
+                        val up = extractedInfo.uploaderUrl
                         if (!up.isNullOrEmpty()) {
                             val intent = Intent(this@PlayerActivity, ChannelActivity::class.java)
                             intent.putExtra(ChannelActivity.EXTRA_URL, up)
                             startActivity(intent)
                         }
                     }
-                    WatchHistory.save(this@PlayerActivity, url, info.name, resumePositionMs, 0L, info.thumbnails.maxByOrNull { it.height }?.url.orEmpty(), info.uploaderName)
+                    WatchHistory.save(this@PlayerActivity, url, extractedInfo.name, resumePositionMs, 0L, extractedInfo.thumbnails.maxByOrNull { it.height }?.url.orEmpty(), extractedInfo.uploaderName)
                     // Start playback immediately; validate related videos in the background.
-                    setupPlayer(info)
-                    executor.execute {
-                        val playableRelatedItems = PlayableVideoFilter.filter(
-                            this@PlayerActivity, info.relatedItems, "Filter video terkait"
-                        )
-                        runOnUiThread { setupRelated(playableRelatedItems) }
+                    setupPlayer(extractedInfo)
+                    if (!executor.isShutdown && !isFinishing && !isDestroyed) {
+                        executor.execute {
+                            val playableRelatedItems = PlayableVideoFilter.filter(
+                                this@PlayerActivity, extractedInfo.relatedItems, "Filter video terkait"
+                            )
+                            runOnUiThread { setupRelated(playableRelatedItems) }
+                        }
                     }
                 }
-            } catch (e: org.schabi.newpipe.extractor.exceptions.ContentNotAvailableException) {
-                // An unavailable/private/removed video is an expected extraction result,
-                // not an application failure. Show a clear message without dumping a stack trace.
-                error = "Video ini tidak tersedia di YouTube atau dibatasi oleh pemiliknya."
-            } catch (e: Exception) {
-                AppErrorLog.record(this@PlayerActivity, "Ekstraksi video", e.message ?: e.toString(), e)
-                error = e.message ?: e.toString()
             }
             error?.let { message -> runOnUiThread { showError(message) } }
         }
     }
 
+    private fun isTransientNetworkError(e: Exception): Boolean {
+        var cause: Throwable? = e
+        while (cause != null) {
+            if (cause is java.net.UnknownHostException || cause is java.net.SocketException ||
+                cause is java.net.SocketTimeoutException || cause is java.io.IOException
+            ) return true
+            cause = cause.cause
+        }
+        return false
+    }
+
     private fun setupPlayer(info: StreamInfo) {
+        autoRetryCount = 0
+        currentInfo = info
         player = PlayerHolder.get(this)
         playerView.player = player
         // hapus listener lama supaya tidak menumpuk di player singleton
         playStateListener?.let { player?.removeListener(it) }
         val listener = object : Player.Listener {
             override fun onPlaybackStateChanged(playbackState: Int) {
+                if (playbackState == Player.STATE_READY) {
+                    autoRetryCount = 0
+                }
                 if (playbackState == Player.STATE_ENDED) {
                     saveCurrentHistory()
                     PlaybackService.stop(this@PlayerActivity)
@@ -221,7 +291,31 @@ class PlayerActivity : PipActivity() {
 
             override fun onPlayerError(error: PlaybackException) {
                 AppErrorLog.record(this@PlayerActivity, "Pemutaran video", error.message ?: error.errorCodeName, error)
+                if (autoRetryCount < 2) {
+                    autoRetryCount++
+                    runOnUiThread {
+                        val retryPosition = player?.currentPosition?.takeIf { it > 0L } ?: 0L
+                        errorView.visibility = View.GONE
+                        progress.visibility = View.VISIBLE
+                        if (retryPosition > 0L) player?.seekTo(retryPosition)
+                        player?.prepare()
+                        player?.play()
+                    }
+                    return
+                }
                 runOnUiThread {
+                    val info = currentInfo
+                    if (info != null && selectedHeight > 0) {
+                        val failedHeight = selectedHeight
+                        selectedHeight = -1
+                        resumePositionMs = player?.currentPosition?.takeIf { it > 0L } ?: resumePositionMs
+                        autoRetryCount = 0
+                        progress.visibility = View.VISIBLE
+                        errorView.visibility = View.GONE
+                        toast("Kualitas ${failedHeight}p gagal dimuat, memutar dengan Otomatis untuk video ini")
+                        setupPlayer(info)
+                        return@runOnUiThread
+                    }
                     progress.visibility = View.GONE
                     showError("Video gagal diputar (" + error.errorCodeName + "). Coba video lain atau muat ulang.")
                 }
@@ -229,10 +323,13 @@ class PlayerActivity : PipActivity() {
         }
         playStateListener = listener
         player?.addListener(listener)
+        applyTrackSelectionCap()
 
         val httpFactory = DefaultHttpDataSource.Factory()
             .setUserAgent("Mozilla/5.0 (Linux; Android 12; SM-G991B) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Mobile Safari/537.36")
             .setAllowCrossProtocolRedirects(true)
+            .setConnectTimeoutMs(20_000)
+            .setReadTimeoutMs(30_000)
             .setDefaultRequestProperties(mapOf(
                 "Origin" to "https://www.youtube.com",
                 "Referer" to "https://www.youtube.com/"
@@ -250,17 +347,39 @@ class PlayerActivity : PipActivity() {
 
         // Prioritaskan stream progressive yang sudah membawa audio karena paling
         // kompatibel dengan ExoPlayer. HLS/DASH dipakai sebagai fallback (mis. live).
-        val progressive = info.videoStreams
-            .filter { !it.isVideoOnly && !it.content.isNullOrEmpty() }
-            .maxByOrNull { it.height }
+        // Kualitas pilihan pengguna dihormati bila tersedia; resolusi di atas
+        // progressive digabung dengan audio terbaik lewat MergingMediaSource.
+        val target = resolveTargetStream(
+            info.videoStreams.filter { !it.content.isNullOrEmpty() }
+        )
 
-        if (progressive != null) {
+        if (target != null) {
             mediaItem = MediaItem.Builder()
-                .setUri(progressive.content)
+                .setUri(target.content)
                 .setMediaMetadata(mediaMetadata)
                 .build()
-            mediaSource = ProgressiveMediaSource.Factory(dataSourceFactory)
+            val videoSource = ProgressiveMediaSource.Factory(dataSourceFactory)
                 .createMediaSource(mediaItem)
+            mediaSource = if (target.isVideoOnly) {
+                val audioStream = info.audioStreams
+                    .filter { !it.content.isNullOrEmpty() }
+                    .maxByOrNull { it.averageBitrate }
+                if (audioStream != null) {
+                    val audioItem = MediaItem.Builder()
+                        .setUri(audioStream.content)
+                        .build()
+                    MergingMediaSource(
+                        videoSource,
+                        ProgressiveMediaSource.Factory(dataSourceFactory)
+                            .createMediaSource(audioItem)
+                    )
+                } else {
+                    videoSource
+                }
+            } else {
+                videoSource
+            }
+            btnQuality.text = if (selectedHeight > 0) "⚙ ${target.height}p" else "⚙ Otomatis"
         } else if (!info.hlsUrl.isNullOrEmpty()) {
             mediaItem = MediaItem.Builder()
                 .setUri(info.hlsUrl)
@@ -268,6 +387,7 @@ class PlayerActivity : PipActivity() {
                 .setMediaMetadata(mediaMetadata)
                 .build()
             mediaSource = HlsMediaSource.Factory(dataSourceFactory).createMediaSource(mediaItem)
+            btnQuality.text = if (selectedHeight > 0) "⚙ ${selectedHeight}p" else "⚙ Otomatis"
         } else if (!info.dashMpdUrl.isNullOrEmpty()) {
             mediaItem = MediaItem.Builder()
                 .setUri(info.dashMpdUrl)
@@ -279,6 +399,7 @@ class PlayerActivity : PipActivity() {
             showError("Tidak ada stream video yang kompatibel untuk diputar")
             return
         }
+        btnQuality.visibility = View.VISIBLE
 
         player?.setMediaSource(mediaSource)
         player?.prepare()
@@ -287,8 +408,83 @@ class PlayerActivity : PipActivity() {
         progress.visibility = View.GONE
         saveCurrentHistory()
         historyHandler.removeCallbacks(historySaver)
-        historyHandler.postDelayed(historySaver, 5000L)
+        historyHandler.postDelayed(historySaver, 30_000L)
         PlaybackService.start(this, info.name)
+    }
+
+    // ===== pemilihan kualitas video =====
+
+    // Batasi resolusi di sisi ExoPlayer; berlaku juga untuk HLS/live dan DASH.
+    private fun applyTrackSelectionCap() {
+        val active = player ?: return
+        active.trackSelectionParameters = active.trackSelectionParameters.buildUpon()
+            .setMaxVideoSize(Int.MAX_VALUE, if (selectedHeight > 0) selectedHeight else Int.MAX_VALUE)
+            .build()
+    }
+
+    private fun resolveTargetStream(videoCandidates: List<VideoStream>): VideoStream? {
+        val sorted = videoCandidates.sortedBy { it.height }
+        return if (selectedHeight > 0) {
+            sorted.lastOrNull { it.height <= selectedHeight && it.height > 0 }
+                ?: sorted.firstOrNull()
+        } else {
+            videoCandidates.filter { !it.isVideoOnly }.maxByOrNull { it.height }
+        }
+    }
+
+    private fun showQualityDialog() {
+        val info = currentInfo
+        if (info == null) {
+            toast("Video belum siap")
+            return
+        }
+        val qualities = LinkedHashMap<Int, VideoStream>()
+        info.videoStreams
+            .filter { !it.content.isNullOrEmpty() && it.height > 0 }
+            .sortedBy { it.height }
+            .forEach { qualities[it.height] = it }
+        if (qualities.isEmpty()) {
+            if (info.hlsUrl.isNullOrEmpty()) {
+                toast("Kualitas tidak bisa diubah untuk video ini")
+                return
+            }
+            // Live/HLS: kualitas diatur lewat batasan track ExoPlayer.
+            val heights = intArrayOf(144, 240, 360, 480, 720, 1080, 1440, 2160)
+            val liveLabels = heights.map { "${it}p" } + "Otomatis"
+            val liveChecked = heights.indexOf(selectedHeight).let { if (it >= 0) it else heights.size }
+            androidx.appcompat.app.AlertDialog.Builder(this)
+                .setTitle("Kualitas video (live)")
+                .setSingleChoiceItems(liveLabels.toTypedArray(), liveChecked) { dialog, which ->
+                    dialog.dismiss()
+                    applyQuality(if (which < heights.size) heights[which] else -1)
+                }
+                .setNegativeButton("Tutup", null)
+                .let { GlassBlur.show(it) }
+            return
+        }
+        val entries = qualities.keys.toList()
+        val labels = entries.map { "${it}p" } + "Otomatis (terbaik)"
+        val checked = entries.indexOf(selectedHeight).let { if (it >= 0) it else entries.size }
+        androidx.appcompat.app.AlertDialog.Builder(this)
+            .setTitle("Kualitas video")
+            .setSingleChoiceItems(labels.toTypedArray(), checked) { dialog, which ->
+                dialog.dismiss()
+                applyQuality(if (which < entries.size) entries[which] else -1)
+            }
+            .setNegativeButton("Tutup", null)
+            .let { GlassBlur.show(it) }
+    }
+
+    private fun applyQuality(height: Int) {
+        selectedHeight = height
+        getSharedPreferences("porttube_player", MODE_PRIVATE).edit()
+            .putInt("preferred_quality_height", height)
+            .apply()
+        val info = currentInfo ?: return
+        val position = player?.currentPosition?.takeIf { it > 0L } ?: resumePositionMs
+        resumePositionMs = position
+        progress.visibility = View.VISIBLE
+        setupPlayer(info)
     }
 
     // ===== aksi ala YouTube: like / share / subscribe / channel =====
@@ -306,17 +502,29 @@ class PlayerActivity : PipActivity() {
         val active = player ?: return
         val url = videoUrl ?: return
         val position = if (active.playbackState == Player.STATE_ENDED) 0L else active.currentPosition
-        WatchHistory.save(this, url, titleView.text?.toString().orEmpty(), position,
-            active.duration.takeIf { it > 0L } ?: 0L,
-            active.mediaMetadata.artworkUri?.toString().orEmpty(),
-            active.mediaMetadata.artist?.toString().orEmpty())
+        val title = titleView.text?.toString().orEmpty()
+        val duration = active.duration.takeIf { it > 0L } ?: 0L
+        val thumbnail = active.mediaMetadata.artworkUri?.toString().orEmpty()
+        val artist = active.mediaMetadata.artist?.toString().orEmpty()
+        WatchHistory.save(this, url, title, position, duration, thumbnail, artist)
+        if (isLiked() && currentVideoId.isNotEmpty()) {
+            FavoriteStore.upsert(
+                this,
+                FavoriteEntry(
+                    videoId = currentVideoId,
+                    url = url,
+                    title = title,
+                    thumbnailUrl = thumbnail,
+                    uploaderName = artist,
+                    durationMs = duration
+                )
+            )
+        }
     }
-
-    private fun likePrefs() = getSharedPreferences("porttube_likes", MODE_PRIVATE)
 
     private fun isLiked(): Boolean {
         if (currentVideoId.isEmpty()) return false
-        return likePrefs().getStringSet("videos", emptySet())?.contains(currentVideoId) == true
+        return FavoriteStore.contains(this, currentVideoId)
     }
 
     private fun refreshLikeUi() {
@@ -326,12 +534,120 @@ class PlayerActivity : PipActivity() {
     private fun onLikeClicked() {
         val id = currentVideoId
         if (id.isEmpty()) { toast("Video belum siap"); return }
-        val saved = HashSet(likePrefs().getStringSet("videos", emptySet()) ?: emptySet())
-        val isNowSaved = if (saved.contains(id)) { saved.remove(id); false } else { saved.add(id); true }
-        likePrefs().edit().putStringSet("videos", saved).apply()
+        val info = currentInfo
+        val playerPrefs = getSharedPreferences("porttube_player", MODE_PRIVATE)
+        val entry = FavoriteEntry(
+            videoId = id,
+            url = videoUrl ?: "https://www.youtube.com/watch?v=$id",
+            title = info?.name ?: titleView.text?.toString().orEmpty()
+                .ifBlank { playerPrefs.getString("video_title", "") ?: id },
+            thumbnailUrl = info?.thumbnails?.maxByOrNull { it.height }?.url.orEmpty()
+                .ifBlank { playerPrefs.getString("video_thumbnail", "") ?: "" },
+            uploaderName = info?.uploaderName ?: playerPrefs.getString("video_artist", "") ?: "",
+            durationMs = player?.duration?.takeIf { it > 0L } ?: 0L
+        )
+        val isNowSaved = FavoriteStore.toggle(this, entry)
         refreshLikeUi()
         toast(if (isNowSaved) "Video disimpan ke Favorit PortTube" else "Video dihapus dari Favorit")
     }
+    private fun onDownloadClicked() {
+        val info = currentInfo
+        if (info == null) {
+            toast("Video belum siap")
+            return
+        }
+        val audio = info.audioStreams
+            .filter { !it.content.isNullOrEmpty() }
+            .maxByOrNull { it.averageBitrate ?: 0 }
+
+        val labels = ArrayList<String>()
+        val videoUrls = ArrayList<String>()
+        val audioUrls = ArrayList<String?>()
+        val ytdlpFlags = ArrayList<Boolean>()
+
+        // Progresif (video+audio satu file) dulu: paling andal.
+        info.videoStreams
+            .filter { !it.content.isNullOrEmpty() && !it.isVideoOnly }
+            .sortedBy { it.height }
+            .forEach { addDownloadOption(labels, videoUrls, audioUrls, ytdlpFlags, qualityLabel(it), it.content, null) }
+        // Video terpisah + audio terbaik: digabung saat diunduh.
+        info.videoStreams
+            .filter { !it.content.isNullOrEmpty() && it.isVideoOnly }
+            .sortedBy { it.height }
+            .forEach { addDownloadOption(labels, videoUrls, audioUrls, ytdlpFlags, qualityLabel(it), it.content, audio?.content) }
+        if (audio?.content != null) {
+            addDownloadOption(labels, videoUrls, audioUrls, ytdlpFlags, "Audio saja (m4a)", null, audio.content)
+        }
+
+        // Bila extractor tidak memberi URL video sama sekali, tawarkan mesin yt-dlp
+        // yang mengekstrak sendiri dari URL halaman watch.
+        val hasVideoOption = labels.any { it != "Audio saja (m4a)" }
+        if (!hasVideoOption && !videoUrl.isNullOrBlank()) {
+            labels.add("Video kualitas terbaik (yt-dlp)")
+            videoUrls.add("")
+            audioUrls.add(null)
+            ytdlpFlags.add(true)
+        }
+
+        if (labels.isEmpty()) {
+            toast("Video ini tidak punya format unduhan yang didukung")
+            return
+        }
+
+        androidx.appcompat.app.AlertDialog.Builder(this)
+            .setTitle("Pilih format unduhan")
+            .setItems(labels.toTypedArray()) { _, which ->
+                val v = videoUrls[which]
+                val a = audioUrls[which]
+                val watch = videoUrl
+                when {
+                    ytdlpFlags[which] && watch != null -> DownloadService.startYtDlp(this, info.name, watch)
+                    v.isNotEmpty() -> DownloadService.start(this, info.name, v, a, videoUrl)
+                    a != null -> DownloadService.startAudio(this, info.name, a)
+                }
+                toast("Unduhan dimulai \u2014 lihat notifikasi")
+            }
+            .setNegativeButton("Batal", null)
+            .let { GlassBlur.show(it) }
+    }
+
+    private fun addDownloadOption(
+        labels: ArrayList<String>,
+        videoUrls: ArrayList<String>,
+        audioUrls: ArrayList<String?>,
+        ytdlpFlags: ArrayList<Boolean>,
+        label: String,
+        videoUrl: String?,
+        audioUrl: String?
+    ) {
+        if (labels.contains(label)) return
+        if (videoUrl == null && audioUrl == null) return
+        labels.add(label)
+        videoUrls.add(videoUrl ?: "")
+        audioUrls.add(audioUrl)
+        ytdlpFlags.add(false)
+    }
+
+    private fun qualityLabel(stream: VideoStream): String {
+        if (stream.height > 0) return "${stream.height}p"
+        val res = stream.resolution?.trim().takeUnless { it.isNullOrEmpty() } ?: return "video"
+        return res
+    }
+
+    private fun autoplayPrefs() = getSharedPreferences("porttube_player", MODE_PRIVATE)
+
+    private fun refreshAutoplayUi() {
+        val enabled = autoplayPrefs().getBoolean("autoplay_enabled", true)
+        btnAutoplay.text = if (enabled) "🔁 Auto: Aktif" else "🔁 Auto: Putus"
+    }
+
+    private fun toggleAutoplay() {
+        val enabled = !autoplayPrefs().getBoolean("autoplay_enabled", true)
+        autoplayPrefs().edit().putBoolean("autoplay_enabled", enabled).apply()
+        refreshAutoplayUi()
+        toast(if (enabled) "Putar otomatis video berikutnya: aktif" else "Putar otomatis: mati")
+    }
+
     private fun onShareClicked() {
         val url = videoUrl ?: return
         val send = Intent(Intent.ACTION_SEND)
@@ -412,12 +728,40 @@ class PlayerActivity : PipActivity() {
             }
         }
         (rv.adapter as VideoAdapter).setItems(items)
+        val streamItems = items.filterIsInstance<org.schabi.newpipe.extractor.stream.StreamInfoItem>()
+        // Urutkan round-robin per channel supaya autoplay tidak bertahan di satu channel.
+        AutoplayController.queue = diversifyByChannel(streamItems)
+    }
+
+    private fun diversifyByChannel(items: List<org.schabi.newpipe.extractor.stream.StreamInfoItem>):
+        List<org.schabi.newpipe.extractor.stream.StreamInfoItem> {
+        val groups = LinkedHashMap<String, MutableList<org.schabi.newpipe.extractor.stream.StreamInfoItem>>()
+        for (item in items) {
+            groups.getOrPut(item.uploaderName ?: "") { ArrayList() }.add(item)
+        }
+        val result = ArrayList<org.schabi.newpipe.extractor.stream.StreamInfoItem>(items.size)
+        var added = true
+        while (added) {
+            added = false
+            for (group in groups.values) {
+                if (group.isNotEmpty()) {
+                    result.add(group.removeAt(0))
+                    added = true
+                }
+            }
+        }
+        return result
     }
 
     private fun showError(message: String) {
         progress.visibility = View.GONE
         errorView.visibility = View.VISIBLE
-        errorView.text = message
+        errorView.text = message + "\n\n(Tap untuk coba lagi)"
+        errorView.setOnClickListener {
+            val url = videoUrl ?: return@setOnClickListener
+            autoRetryCount = 0
+            loadVideo(url)
+        }
     }
 
     override fun onStop() {
@@ -426,7 +770,12 @@ class PlayerActivity : PipActivity() {
     }
 
     override fun onDestroy() {
+        AutoplayController.uiCallback = null
         historyHandler.removeCallbacks(historySaver)
+        gestureController?.detach()
+        playStateListener?.let { player?.removeListener(it) }
+        playStateListener = null
+        executor.shutdownNow()
         super.onDestroy()
         playerView.player = null
         val miniPlayerVisible = getSharedPreferences("porttube_player", MODE_PRIVATE)

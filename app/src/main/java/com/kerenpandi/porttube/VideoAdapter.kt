@@ -10,14 +10,17 @@ import com.bumptech.glide.Glide
 import org.schabi.newpipe.extractor.InfoItem
 import org.schabi.newpipe.extractor.channel.ChannelInfoItem
 import org.schabi.newpipe.extractor.stream.StreamInfoItem
+import org.schabi.newpipe.extractor.stream.StreamType
 import java.util.Locale
 
 class VideoAdapter(private val desktopMode: Boolean, private val onClick: (InfoItem) -> Unit) :
-    RecyclerView.Adapter<VideoAdapter.VH>() {
+    RecyclerView.Adapter<RecyclerView.ViewHolder>() {
 
     private val items = ArrayList<InfoItem>()
+    private var showChannelHeaders = false
 
-    fun setItems(list: List<InfoItem>) {
+    fun setItems(list: List<InfoItem>, channelHeaders: Boolean = false) {
+        showChannelHeaders = channelHeaders
         items.clear()
         items.addAll(list)
         notifyDataSetChanged()
@@ -33,15 +36,44 @@ class VideoAdapter(private val desktopMode: Boolean, private val onClick: (InfoI
         val title: TextView = v.findViewById(R.id.item_title)
         val meta: TextView = v.findViewById(R.id.item_meta)
         val duration: TextView = v.findViewById(R.id.item_duration)
+        val channelAvatar: ImageView? = v.findViewById(R.id.item_channel_avatar)
     }
 
-    override fun onCreateViewHolder(parent: ViewGroup, viewType: Int): VH =
-        VH(LayoutInflater.from(parent.context).inflate(if (desktopMode) R.layout.item_video_desktop else R.layout.item_video, parent, false))
+    class ChannelVH(v: View) : RecyclerView.ViewHolder(v) {
+        val avatar: ImageView = v.findViewById(R.id.header_avatar)
+        val name: TextView = v.findViewById(R.id.header_name)
+    }
+
+    override fun getItemViewType(position: Int): Int =
+        if (showChannelHeaders && items[position] is ChannelInfoItem) TYPE_CHANNEL_HEADER else TYPE_VIDEO
+
+    fun isChannelHeader(position: Int): Boolean = getItemViewType(position) == TYPE_CHANNEL_HEADER
+
+    override fun onCreateViewHolder(parent: ViewGroup, viewType: Int): RecyclerView.ViewHolder {
+        val inflater = LayoutInflater.from(parent.context)
+        return if (viewType == TYPE_CHANNEL_HEADER) {
+            ChannelVH(inflater.inflate(R.layout.item_channel_header, parent, false))
+        } else {
+            VH(inflater.inflate(if (desktopMode) R.layout.item_video_desktop else R.layout.item_video, parent, false))
+        }
+    }
 
     override fun getItemCount(): Int = items.size
 
-    override fun onBindViewHolder(holder: VH, position: Int) {
+    override fun onBindViewHolder(holder: RecyclerView.ViewHolder, position: Int) {
         val item = items[position]
+        if (holder is ChannelVH) {
+            holder.name.text = item.name
+            val avatarUrl = item.thumbnails.maxByOrNull { it.height }?.url ?: ""
+            Glide.with(holder.avatar)
+                .load(avatarUrl)
+                .circleCrop()
+                .placeholder(R.color.thumb_bg)
+                .into(holder.avatar)
+            holder.itemView.setOnClickListener { onClick(item) }
+            return
+        }
+        holder as VH
         holder.title.text = item.name
 
         if (item is StreamInfoItem) {
@@ -53,9 +85,14 @@ class VideoAdapter(private val desktopMode: Boolean, private val onClick: (InfoI
                 date.ifEmpty { null }
             ).joinToString(" · ")
 
-            if (item.duration > 0) {
+            if (item.streamType == StreamType.LIVE_STREAM) {
+                holder.duration.visibility = View.VISIBLE
+                holder.duration.text = "🔴 LIVE"
+                holder.duration.setTextColor(0xFFFF5252.toInt())
+            } else if (item.duration > 0) {
                 holder.duration.visibility = View.VISIBLE
                 holder.duration.text = formatDuration(item.duration)
+                holder.duration.setTextColor(holder.duration.resources.getColor(R.color.text_primary))
             } else {
                 holder.duration.visibility = View.GONE
             }
@@ -79,10 +116,28 @@ class VideoAdapter(private val desktopMode: Boolean, private val onClick: (InfoI
             .placeholder(R.color.thumb_bg)
             .into(holder.thumb)
 
+        holder.channelAvatar?.let { avatar ->
+            val avatarUrl = (item as? StreamInfoItem)?.uploaderAvatars
+                ?.maxByOrNull { it.height }?.url ?: ""
+            if (avatarUrl.isEmpty()) {
+                avatar.visibility = View.INVISIBLE
+            } else {
+                avatar.visibility = View.VISIBLE
+                Glide.with(avatar)
+                    .load(avatarUrl)
+                    .circleCrop()
+                    .placeholder(R.color.thumb_bg)
+                    .into(avatar)
+            }
+        }
+
         holder.itemView.setOnClickListener { onClick(item) }
     }
 
     companion object {
+        private const val TYPE_VIDEO = 0
+        private const val TYPE_CHANNEL_HEADER = 1
+
         fun formatViews(v: Long): String = when {
             v >= 1_000_000_000L -> String.format(Locale.US, "%.1f M", v / 1e9)
             v >= 1_000_000L -> String.format(Locale.US, "%.1f jt", v / 1e6)

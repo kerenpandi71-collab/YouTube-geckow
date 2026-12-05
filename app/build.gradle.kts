@@ -11,8 +11,11 @@ android {
         applicationId = "com.kerenpandi.porttube"
         minSdk = 26
         targetSdk = 34
-        versionCode = 26
-        versionName = "1.6.7"
+        versionCode = 47
+        versionName = "1.9.17"
+        ndk {
+            abiFilters += listOf("armeabi-v7a", "arm64-v8a")
+        }
     }
 
     buildTypes {
@@ -26,6 +29,11 @@ android {
     }
     kotlinOptions {
         jvmTarget = "17"
+    }
+    packaging {
+        jniLibs {
+            useLegacyPackaging = true
+        }
     }
 }
 
@@ -43,4 +51,5 @@ dependencies {
     implementation("androidx.media3:media3-session:1.4.1")
     implementation("com.github.bumptech.glide:glide:4.16.0")
     implementation("androidx.work:work-runtime-ktx:2.9.1")
+    implementation("io.github.junkfood02.youtubedl-android:library:0.18.1")
 }

@@ -15,6 +15,11 @@ import androidx.appcompat.app.AlertDialog
 import androidx.appcompat.app.AppCompatActivity
 
 class ErrorLogActivity : AppCompatActivity() {
+
+    override fun attachBaseContext(newBase: android.content.Context) {
+        super.attachBaseContext(UiScale.apply(newBase))
+    }
+
     private lateinit var logView: TextView
     private lateinit var countView: TextView
 
@@ -100,6 +105,6 @@ class ErrorLogActivity : AppCompatActivity() {
                 refreshLogs()
                 Toast.makeText(this, "Log dibersihkan", Toast.LENGTH_SHORT).show()
             }
-            .show()
+            .let { GlassBlur.show(it) }
     }
 }

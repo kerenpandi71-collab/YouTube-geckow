@@ -2,10 +2,15 @@
 <resources>
     <string name="app_name">PortTube</string>
     <string name="media_playback_channel">Pemutaran media</string>
+    <string name="download_channel">Unduhan video</string>
     <string name="hint_search">Cari di YouTube</string>
     <string name="search">Cari</string>
-    <string name="tab_trending">Beranda</string>
-    <string name="tab_music">Musik</string>
-    <string name="tab_gaming">Gaming</string>
-    <string name="tab_subs">Langganan lokal</string>
+    <string name="chip_trending">Trending</string>
+    <string name="chip_music">Musik</string>
+    <string name="chip_gaming">Gaming</string>
+    <string name="nav_home">\u2302\nBeranda</string>
+    <string name="nav_live">🔴\nLive</string>
+    <string name="nav_subs">📺\nLangganan</string>
+    <string name="nav_history">🕐\nRiwayat</string>
+    <string name="nav_favorites">\u2605\nFavorit</string>
 </resources>

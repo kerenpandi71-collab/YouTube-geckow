@@ -22,6 +22,13 @@ object PlayerHolder {
         val created = ExoPlayer.Builder(appContext).build()
         created.setAudioAttributes(AudioAttributes.DEFAULT, true)
         player = created
+        created.addListener(object : androidx.media3.common.Player.Listener {
+            override fun onPlaybackStateChanged(playbackState: Int) {
+                if (playbackState == androidx.media3.common.Player.STATE_ENDED) {
+                    AutoplayController.onEnded(appContext)
+                }
+            }
+        })
 
         val prefs = appContext.getSharedPreferences("porttube_player", Context.MODE_PRIVATE)
         val openPlayer = Intent(appContext, PlayerActivity::class.java).apply {
