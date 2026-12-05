@@ -31,8 +31,8 @@ class SettingsActivity : AppCompatActivity() {
 
     private val importSubscriptions = registerForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
         if (uri != null) try {
-            val data = contentResolver.openInputStream(uri)?.bufferedReader()?.use { it.readText() } ?: throw IllegalStateException("File tidak bisa dibaca")
-            val count = SubscriptionStore.importAuto(this, data)
+            val bytes = contentResolver.openInputStream(uri)?.use { it.readBytes() } ?: throw IllegalStateException("File tidak bisa dibaca")
+            val count = SubscriptionStore.importFile(this, bytes)
             Toast.makeText(this, count.toString() + " channel baru diimpor dari file", Toast.LENGTH_LONG).show()
         } catch (e: Exception) { Toast.makeText(this, "Gagal impor: " + e.message, Toast.LENGTH_LONG).show() }
     }

@@ -1,6 +1,9 @@
 package com.kerenpandi.porttube
 
 import android.content.Context
+import android.database.sqlite.SQLiteDatabase
+import java.io.File
+import java.util.zip.ZipInputStream
 import org.json.JSONArray
 import org.json.JSONObject
 
@@ -69,7 +72,86 @@ object SubscriptionStore {
     }
 
     /**
-     * Impor otomatis: mendukung backup PortTube, ekspor resmi akun YouTube
+     * Impor dari byte file: mendukung backup NewPipe (.zip berisi newpipe.db),
+     * database NewPipe langsung (.db), backup PortTube, ekspor resmi akun YouTube
+     * (Google Takeout "subscriptions.json" / CSV / subscription_manager), dan XML.
+     * Kembalikan jumlah channel baru yang masuk.
+     */
+    fun importFile(context: Context, bytes: ByteArray): Int {
+        val isZip = bytes.size >= 4 && bytes[0] == 0x50.toByte() && bytes[1] == 0x4B.toByte()
+        val isSqlite = bytes.size >= 16 && String(bytes, 0, 15, Charsets.US_ASCII) == "SQLite format 3"
+        if (isZip) return importNewPipeZip(context, bytes)
+        if (isSqlite) return importNewPipeDbBytes(context, bytes)
+        return importAuto(context, String(bytes, Charsets.UTF_8))
+    }
+
+    /** Backup NewPipe: ZIP berisi newpipe.db (hasil Ekspor data di aplikasi NewPipe). */
+    private fun importNewPipeZip(context: Context, bytes: ByteArray): Int {
+        val zipFile = File.createTempFile("newpipe", ".zip", context.cacheDir)
+        try {
+            zipFile.writeBytes(bytes)
+            ZipInputStream(zipFile.inputStream().buffered()).use { zip ->
+                var entry = zip.nextEntry
+                while (entry != null) {
+                    if (entry.name.substringAfterLast('/') == "newpipe.db") {
+                        val dbFile = File.createTempFile("newpipe", ".db", context.cacheDir)
+                        dbFile.outputStream().use { zip.copyTo(it) }
+                        val added = importNewPipeDbFile(context, dbFile)
+                        dbFile.delete()
+                        return added
+                    }
+                    entry = zip.nextEntry
+                }
+            }
+            throw IllegalArgumentException("ZIP ini tidak berisi newpipe.db")
+        } finally {
+            zipFile.delete()
+        }
+    }
+
+    private fun importNewPipeDbBytes(context: Context, bytes: ByteArray): Int {
+        val dbFile = File.createTempFile("newpipe", ".db", context.cacheDir)
+        try {
+            dbFile.writeBytes(bytes)
+            return importNewPipeDbFile(context, dbFile)
+        } finally {
+            dbFile.delete()
+        }
+    }
+
+    /** Baca tabel "subscriptions" database NewPipe: kolom url + service_id (0 = YouTube). */
+    private fun importNewPipeDbFile(context: Context, dbFile: File): Int {
+        val channels = getAll(context).toMutableSet()
+        var added = 0
+        val db = SQLiteDatabase.openDatabase(dbFile.absolutePath, null, SQLiteDatabase.OPEN_READONLY)
+        try {
+            val queries = listOf(
+                "SELECT url FROM subscriptions WHERE service_id = 0",
+                "SELECT url FROM subscriptions"
+            )
+            for (query in queries) {
+                try {
+                    db.rawQuery(query, null).use { cursor ->
+                        val idx = cursor.getColumnIndexOrThrow("url")
+                        while (cursor.moveToNext()) {
+                            cleanUrl(cursor.getString(idx) ?: "")?.let { if (channels.add(it)) added++ }
+                        }
+                    }
+                    break
+                } catch (e: Exception) {
+                    // Coba kueri berikutnya (skema NewPipe bisa berubah).
+                }
+            }
+        } finally {
+            db.close()
+        }
+        prefs(context).edit().putStringSet(KEY_CHANNELS, channels).apply()
+        require(added > 0) { "Tidak ada channel YouTube di database NewPipe ini" }
+        return added
+    }
+
+    /**
+     * Impor otomatis dari teks: mendukung backup PortTube, ekspor resmi akun YouTube
      * (Google Takeout "subscriptions.json" / subscription_manager), backup NewPipe,
      * dan XML subscription_manager lama. Kembalikan jumlah channel baru yang masuk.
      */

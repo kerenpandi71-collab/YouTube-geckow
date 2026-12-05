@@ -77,6 +77,13 @@ class PortTubeApp : Application() {
             } catch (e: Exception) {
                 AppErrorLog.record(this, "Inisialisasi yt-dlp", e.message ?: e.toString(), e)
             }
+            try {
+                // Perbarui biner yt-dlp agar tahan perubahan YouTube (ala LibreTube).
+                com.yausername.youtubedl_android.YoutubeDL.getInstance()
+                    .updateYoutubeDL(this, com.yausername.youtubedl_android.YoutubeDL.UpdateChannel.STABLE)
+            } catch (e: Throwable) {
+                AppErrorLog.record(this, "Update yt-dlp", e.message ?: e.toString(), e)
+            }
         }.start()
 
         val previousHandler = Thread.getDefaultUncaughtExceptionHandler()

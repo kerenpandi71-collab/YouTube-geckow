@@ -118,6 +118,8 @@ class DownloadService : Service() {
                 addOption("-f", format)
                 addOption("--no-mtime")
                 addOption("--no-playlist")
+                addOption("--retries", "3")
+                addOption("--fragment-retries", "3")
             }
             YoutubeDL.getInstance().execute(request) { progress, _, _ ->
                 val percent = progress.toInt().coerceIn(0, 99)
