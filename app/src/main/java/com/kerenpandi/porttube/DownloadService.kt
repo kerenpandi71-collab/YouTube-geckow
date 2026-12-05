@@ -45,6 +45,7 @@ class DownloadService : Service() {
         val audioUrl = intent.getStringExtra(EXTRA_AUDIO)
         val audioOnly = intent.getBooleanExtra(EXTRA_AUDIO_ONLY, false)
         val watchUrl = intent.getStringExtra(EXTRA_WATCH)
+        val ytdlpOnly = intent.getBooleanExtra(EXTRA_YTDLP_ONLY, false)
         val key = downloadKey(title, url)
         if (activeDownloads.containsKey(key)) {
             stop()
@@ -58,7 +59,7 @@ class DownloadService : Service() {
         Thread {
             var success = false
             try {
-                success = runDownload(url, title, notificationId, audioUrl, audioOnly, watchUrl)
+                success = runDownload(url, title, notificationId, audioUrl, audioOnly, watchUrl, ytdlpOnly)
             } catch (e: Exception) {
                 AppErrorLog.record(this, "Unduh video", e.message ?: e.toString(), e)
             }
@@ -75,9 +76,16 @@ class DownloadService : Service() {
         return START_NOT_STICKY
     }
 
-    private fun runDownload(url: String, title: String, notificationId: Int, audioUrl: String?, audioOnly: Boolean, watchUrl: String?): Boolean {
+    private fun runDownload(url: String, title: String, notificationId: Int, audioUrl: String?, audioOnly: Boolean, watchUrl: String?, ytdlpOnly: Boolean): Boolean {
         val dir = appDir()
         if (audioOnly) return downloadSingle(url, title, notificationId, "m4a")
+        if (ytdlpOnly) {
+            if (watchUrl.isNullOrBlank()) return false
+            val file = runWithYtDlp(watchUrl, title, notificationId, dir, "best[height<=1080][ext=mp4]/best[ext=mp4]/best")
+                ?: return false
+            publishToGallery(file, safeName(title))
+            return file.length() > 0L
+        }
         // Video progresif: unduh langsung URL stream dulu (paling cepat & andal);
         // yt-dlp dari URL halaman watch hanya sebagai jaring pengaman.
         if (audioUrl.isNullOrBlank()) {
@@ -442,6 +450,7 @@ class DownloadService : Service() {
         private const val EXTRA_AUDIO = "extra_audio"
         private const val EXTRA_AUDIO_ONLY = "extra_audio_only"
         private const val EXTRA_WATCH = "extra_watch_url"
+        private const val EXTRA_YTDLP_ONLY = "extra_ytdlp_only"
         private val activeDownloads = ConcurrentHashMap<String, Int>()
 
         private fun downloadKey(title: String, url: String) = "$title|${url.hashCode()}"
@@ -452,6 +461,20 @@ class DownloadService : Service() {
                 putExtra(EXTRA_URL, url)
                 putExtra(EXTRA_AUDIO, audioUrl)
                 putExtra(EXTRA_WATCH, watchUrl)
+            }
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+                context.startForegroundService(intent)
+            } else {
+                context.startService(intent)
+            }
+        }
+
+        fun startYtDlp(context: Context, title: String, watchUrl: String) {
+            val intent = Intent(context, DownloadService::class.java).apply {
+                putExtra(EXTRA_TITLE, title)
+                putExtra(EXTRA_URL, watchUrl)
+                putExtra(EXTRA_WATCH, watchUrl)
+                putExtra(EXTRA_YTDLP_ONLY, true)
             }
             if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
                 context.startForegroundService(intent)

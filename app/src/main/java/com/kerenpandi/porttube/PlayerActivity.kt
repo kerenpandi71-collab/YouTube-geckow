@@ -563,19 +563,30 @@ class PlayerActivity : PipActivity() {
         val labels = ArrayList<String>()
         val videoUrls = ArrayList<String>()
         val audioUrls = ArrayList<String?>()
+        val ytdlpFlags = ArrayList<Boolean>()
 
         // Progresif (video+audio satu file) dulu: paling andal.
         info.videoStreams
             .filter { !it.content.isNullOrEmpty() && !it.isVideoOnly }
             .sortedByDescending { it.height }
-            .forEach { addDownloadOption(labels, videoUrls, audioUrls, qualityLabel(it), it.content, null) }
+            .forEach { addDownloadOption(labels, videoUrls, audioUrls, ytdlpFlags, qualityLabel(it), it.content, null) }
         // Video terpisah + audio terbaik: digabung saat diunduh.
         info.videoStreams
             .filter { !it.content.isNullOrEmpty() && it.isVideoOnly }
             .sortedByDescending { it.height }
-            .forEach { addDownloadOption(labels, videoUrls, audioUrls, qualityLabel(it), it.content, audio?.content) }
+            .forEach { addDownloadOption(labels, videoUrls, audioUrls, ytdlpFlags, qualityLabel(it), it.content, audio?.content) }
         if (audio?.content != null) {
-            addDownloadOption(labels, videoUrls, audioUrls, "Audio saja (m4a)", null, audio.content)
+            addDownloadOption(labels, videoUrls, audioUrls, ytdlpFlags, "Audio saja (m4a)", null, audio.content)
+        }
+
+        // Bila extractor tidak memberi URL video sama sekali, tawarkan mesin yt-dlp
+        // yang mengekstrak sendiri dari URL halaman watch.
+        val hasVideoOption = labels.any { it != "Audio saja (m4a)" }
+        if (!hasVideoOption && !videoUrl.isNullOrBlank()) {
+            labels.add("Video kualitas terbaik (yt-dlp)")
+            videoUrls.add("")
+            audioUrls.add(null)
+            ytdlpFlags.add(true)
         }
 
         if (labels.isEmpty()) {
@@ -588,10 +599,11 @@ class PlayerActivity : PipActivity() {
             .setItems(labels.toTypedArray()) { _, which ->
                 val v = videoUrls[which]
                 val a = audioUrls[which]
-                if (v.isNotEmpty()) {
-                    DownloadService.start(this, info.name, v, a, videoUrl)
-                } else if (a != null) {
-                    DownloadService.startAudio(this, info.name, a)
+                val watch = videoUrl
+                when {
+                    ytdlpFlags[which] && watch != null -> DownloadService.startYtDlp(this, info.name, watch)
+                    v.isNotEmpty() -> DownloadService.start(this, info.name, v, a, videoUrl)
+                    a != null -> DownloadService.startAudio(this, info.name, a)
                 }
                 toast("Unduhan dimulai \u2014 lihat notifikasi")
             }
@@ -603,6 +615,7 @@ class PlayerActivity : PipActivity() {
         labels: ArrayList<String>,
         videoUrls: ArrayList<String>,
         audioUrls: ArrayList<String?>,
+        ytdlpFlags: ArrayList<Boolean>,
         label: String,
         videoUrl: String?,
         audioUrl: String?
@@ -612,6 +625,7 @@ class PlayerActivity : PipActivity() {
         labels.add(label)
         videoUrls.add(videoUrl ?: "")
         audioUrls.add(audioUrl)
+        ytdlpFlags.add(false)
     }
 
     private fun qualityLabel(stream: VideoStream): String {
