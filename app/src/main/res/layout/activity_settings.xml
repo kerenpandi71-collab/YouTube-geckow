@@ -162,7 +162,7 @@
                 android:layout_marginTop="8dp"
                 android:background="@drawable/bg_glass"
                 android:padding="16dp"
-                android:text="\u2b73  Impor langganan"
+                android:text="\u2b73  Impor langganan (YouTube/Takeout)"
                 android:textColor="@color/text_primary"
                 android:textSize="15sp" />
 

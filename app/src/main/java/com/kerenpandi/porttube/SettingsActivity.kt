@@ -31,9 +31,9 @@ class SettingsActivity : AppCompatActivity() {
 
     private val importSubscriptions = registerForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
         if (uri != null) try {
-            val json = contentResolver.openInputStream(uri)?.bufferedReader()?.use { it.readText() } ?: throw IllegalStateException("File tidak bisa dibaca")
-            val count = SubscriptionStore.importJson(this, json)
-            Toast.makeText(this, count.toString() + " channel baru diimpor", Toast.LENGTH_LONG).show()
+            val data = contentResolver.openInputStream(uri)?.bufferedReader()?.use { it.readText() } ?: throw IllegalStateException("File tidak bisa dibaca")
+            val count = SubscriptionStore.importAuto(this, data)
+            Toast.makeText(this, count.toString() + " channel baru diimpor dari file", Toast.LENGTH_LONG).show()
         } catch (e: Exception) { Toast.makeText(this, "Gagal impor: " + e.message, Toast.LENGTH_LONG).show() }
     }
 
@@ -48,7 +48,7 @@ class SettingsActivity : AppCompatActivity() {
         findViewById<TextView>(R.id.row_ui_scale).setOnClickListener { showScaleSetting() }
 
         findViewById<TextView>(R.id.row_export).setOnClickListener { exportSubscriptions.launch("porttube-subscriptions.json") }
-        findViewById<TextView>(R.id.row_import).setOnClickListener { importSubscriptions.launch(arrayOf("application/json", "text/*")) }
+        findViewById<TextView>(R.id.row_import).setOnClickListener { importSubscriptions.launch(arrayOf("*/*")) }
 
         findViewById<TextView>(R.id.row_notif).setOnClickListener { toggleNotif() }
         findViewById<TextView>(R.id.row_trending).setOnClickListener { toggleTrending() }
