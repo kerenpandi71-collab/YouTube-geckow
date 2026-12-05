@@ -205,8 +205,11 @@ class DownloadService : Service() {
                 muxAudio = muxer.addTrack(audioExtractor.getTrackFormat(audioTrack))
             }
             muxer.start()
-            copySamples(videoExtractor, muxer, muxVideo)
-            if (muxAudio >= 0) copySamples(audioExtractor, muxer, muxAudio)
+            if (muxAudio >= 0) {
+                copyInterleaved(videoExtractor, muxer, muxVideo, audioExtractor, muxAudio)
+            } else {
+                copySamples(videoExtractor, muxer, muxVideo)
+            }
             return true
         } catch (e: Exception) {
             AppErrorLog.record(this, "Gabung unduhan", e.message ?: e.toString(), e)
@@ -220,17 +223,63 @@ class DownloadService : Service() {
     }
 
     private fun copySamples(extractor: MediaExtractor, muxer: MediaMuxer, track: Int) {
-        val buffer = ByteBuffer.allocate(1024 * 1024)
+        val buffer = ByteBuffer.allocate(4 * 1024 * 1024)
         val info = MediaCodec.BufferInfo()
         while (true) {
+            buffer.clear()
             val size = extractor.readSampleData(buffer, 0)
             if (size < 0) break
-            info.offset = 0
-            info.size = size
-            info.presentationTimeUs = extractor.sampleTime
-            info.flags = extractor.sampleFlags
+            info.set(0, size, extractor.sampleTime, extractor.sampleFlags)
             muxer.writeSampleData(track, buffer, info)
             extractor.advance()
+        }
+    }
+
+    /**
+     * MediaMuxer expects samples from each track in timestamp order.
+     * Interleave audio/video instead of writing the complete video track first.
+     */
+    private fun copyInterleaved(
+        video: MediaExtractor,
+        muxer: MediaMuxer,
+        videoTrack: Int,
+        audio: MediaExtractor,
+        audioTrack: Int
+    ) {
+        val videoBuffer = ByteBuffer.allocate(4 * 1024 * 1024)
+        val audioBuffer = ByteBuffer.allocate(4 * 1024 * 1024)
+        val videoInfo = MediaCodec.BufferInfo()
+        val audioInfo = MediaCodec.BufferInfo()
+        var videoDone = false
+        var audioDone = false
+
+        while (!videoDone || !audioDone) {
+            val videoTime = if (videoDone) Long.MAX_VALUE else video.sampleTime
+            val audioTime = if (audioDone) Long.MAX_VALUE else audio.sampleTime
+
+            if (videoTime <= audioTime) {
+                videoBuffer.clear()
+                val size = video.readSampleData(videoBuffer, 0)
+                if (size < 0) {
+                    videoDone = true
+                } else {
+                    videoInfo.set(0, size, video.sampleTime, video.sampleFlags)
+                    muxer.writeSampleData(videoTrack, videoBuffer, videoInfo)
+                    video.advance()
+                    if (video.sampleTime < 0L) videoDone = true
+                }
+            } else {
+                audioBuffer.clear()
+                val size = audio.readSampleData(audioBuffer, 0)
+                if (size < 0) {
+                    audioDone = true
+                } else {
+                    audioInfo.set(0, size, audio.sampleTime, audio.sampleFlags)
+                    muxer.writeSampleData(audioTrack, audioBuffer, audioInfo)
+                    audio.advance()
+                    if (audio.sampleTime < 0L) audioDone = true
+                }
+            }
         }
     }
 
