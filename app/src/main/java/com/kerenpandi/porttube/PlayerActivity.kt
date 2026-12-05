@@ -557,38 +557,27 @@ class PlayerActivity : PipActivity() {
             return
         }
         val audio = info.audioStreams
-            .filter { !it.content.isNullOrEmpty() && it.format?.mimeType?.contains("mp4") == true }
+            .filter { !it.content.isNullOrEmpty() }
             .maxByOrNull { it.averageBitrate ?: 0 }
-
-        // Pasangan kualitas -> (videoUrl, audioUrl). Progresif menang di kualitas sama.
-        val byHeight = LinkedHashMap<Int, Pair<String, String?>>()
-        info.videoStreams
-            .filter { !it.content.isNullOrEmpty() && it.isVideoOnly && it.format?.mimeType?.contains("mp4") == true && it.height > 0 }
-            .sortedBy { it.height }
-            .forEach { byHeight[it.height] = Pair(it.content ?: return@forEach, audio?.content) }
-        info.videoStreams
-            .filter { !it.content.isNullOrEmpty() && it.isVideoOnly && it.format?.mimeType?.contains("mp4") != true && it.height > 0 }
-            .sortedBy { it.height }
-            .forEach { if (!byHeight.containsKey(it.height)) byHeight[it.height] = Pair(it.content ?: return@forEach, audio?.content) }
-        info.videoStreams
-            .filter { !it.content.isNullOrEmpty() && !it.isVideoOnly && it.height > 0 }
-            .sortedBy { it.height }
-            .forEach { byHeight[it.height] = Pair(it.content ?: return@forEach, null) }
 
         val labels = ArrayList<String>()
         val videoUrls = ArrayList<String>()
         val audioUrls = ArrayList<String?>()
-        for (h in byHeight.keys.sortedDescending()) {
-            val (v, a) = byHeight[h] ?: continue
-            labels.add("$h p")
-            videoUrls.add(v)
-            audioUrls.add(a)
-        }
+
+        // Progresif (video+audio satu file) dulu: paling andal.
+        info.videoStreams
+            .filter { !it.content.isNullOrEmpty() && !it.isVideoOnly }
+            .sortedByDescending { it.height }
+            .forEach { addDownloadOption(labels, videoUrls, audioUrls, qualityLabel(it), it.content, null) }
+        // Video terpisah + audio terbaik: digabung saat diunduh.
+        info.videoStreams
+            .filter { !it.content.isNullOrEmpty() && it.isVideoOnly }
+            .sortedByDescending { it.height }
+            .forEach { addDownloadOption(labels, videoUrls, audioUrls, qualityLabel(it), it.content, audio?.content) }
         if (audio?.content != null) {
-            labels.add("Audio saja (m4a)")
-            videoUrls.add("")
-            audioUrls.add(audio.content)
+            addDownloadOption(labels, videoUrls, audioUrls, "Audio saja (m4a)", null, audio.content)
         }
+
         if (labels.isEmpty()) {
             toast("Video ini tidak punya format unduhan yang didukung")
             return
@@ -604,10 +593,31 @@ class PlayerActivity : PipActivity() {
                 } else if (a != null) {
                     DownloadService.startAudio(this, info.name, a)
                 }
-                toast("Unduhan dimulai — lihat notifikasi")
+                toast("Unduhan dimulai \u2014 lihat notifikasi")
             }
             .setNegativeButton("Batal", null)
-            .show()
+            .let { GlassBlur.show(it) }
+    }
+
+    private fun addDownloadOption(
+        labels: ArrayList<String>,
+        videoUrls: ArrayList<String>,
+        audioUrls: ArrayList<String?>,
+        label: String,
+        videoUrl: String?,
+        audioUrl: String?
+    ) {
+        if (labels.contains(label)) return
+        if (videoUrl == null && audioUrl == null) return
+        labels.add(label)
+        videoUrls.add(videoUrl ?: "")
+        audioUrls.add(audioUrl)
+    }
+
+    private fun qualityLabel(stream: VideoStream): String {
+        if (stream.height > 0) return "${stream.height}p"
+        val res = stream.resolution?.trim().takeUnless { it.isNullOrEmpty() } ?: return "video"
+        return res
     }
 
     private fun autoplayPrefs() = getSharedPreferences("porttube_player", MODE_PRIVATE)

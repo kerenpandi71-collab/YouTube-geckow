@@ -11,8 +11,8 @@ android {
         applicationId = "com.kerenpandi.porttube"
         minSdk = 26
         targetSdk = 34
-        versionCode = 43
-        versionName = "1.9.13"
+        versionCode = 44
+        versionName = "1.9.14"
         ndk {
             abiFilters += listOf("armeabi-v7a", "arm64-v8a")
         }
