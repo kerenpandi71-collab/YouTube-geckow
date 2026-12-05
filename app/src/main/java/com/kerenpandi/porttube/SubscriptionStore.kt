@@ -74,10 +74,71 @@ object SubscriptionStore {
      * dan XML subscription_manager lama. Kembalikan jumlah channel baru yang masuk.
      */
     fun importAuto(context: Context, text: String): Int {
-        val trimmed = text.trim()
+        val trimmed = text.trim().removePrefix("\uFEFF")
         if (trimmed.startsWith("<")) return importXml(context, trimmed)
         if (trimmed.startsWith("{") || trimmed.startsWith("[")) return importAnyJson(context, trimmed)
-        throw IllegalArgumentException("Format file tidak dikenali")
+        if (trimmed.contains(',') || trimmed.lineSequence().firstOrNull()?.contains("channel", true) == true) {
+            return importTakeoutCsv(context, trimmed)
+        }
+        throw IllegalArgumentException("Format tidak dikenali. Pilih subscriptions.json, subscriptions.csv, atau XML langganan.")
+    }
+
+    /**
+     * Google Takeout commonly exports YouTube subscriptions as CSV with
+     * Channel Id, Channel Url, Channel Title columns.
+     */
+    private fun importTakeoutCsv(context: Context, csv: String): Int {
+        val rows = parseCsv(csv)
+        if (rows.isEmpty()) throw IllegalArgumentException("File CSV kosong")
+
+        val header = rows.first().map { it.trim().removePrefix("\uFEFF").lowercase() }
+        val hasHeader = header.any { it.contains("channel") || it == "url" }
+        val idIndex = if (hasHeader) header.indexOfFirst { it.contains("channel id") || it == "channelid" } else 0
+        val urlIndex = if (hasHeader) header.indexOfFirst { it.contains("channel url") || it == "url" || it == "channelurl" } else 1
+        val start = if (hasHeader) 1 else 0
+
+        val channels = getAll(context).toMutableSet()
+        var added = 0
+        for (row in rows.drop(start)) {
+            val rawUrl = row.getOrNull(urlIndex)?.trim().orEmpty()
+            val rawId = row.getOrNull(idIndex)?.trim().orEmpty()
+            val url = cleanUrl(rawUrl) ?: channelIdUrl(rawId)
+            if (url != null && channels.add(url)) added++
+        }
+        require(added > 0) { "Tidak menemukan Channel URL atau Channel ID yang valid di CSV Takeout" }
+        prefs(context).edit().putStringSet(KEY_CHANNELS, channels).apply()
+        return added
+    }
+
+    private fun parseCsv(input: String): List<List<String>> {
+        val rows = ArrayList<List<String>>()
+        var row = ArrayList<String>()
+        val cell = StringBuilder()
+        var quoted = false
+        var i = 0
+        while (i < input.length) {
+            val c = input[i]
+            when {
+                c == '"' && quoted && i + 1 < input.length && input[i + 1] == '"' -> {
+                    cell.append('"'); i++
+                }
+                c == '"' -> quoted = !quoted
+                c == ',' && !quoted -> {
+                    row.add(cell.toString()); cell.setLength(0)
+                }
+                (c == '\n' || c == '\r') && !quoted -> {
+                    row.add(cell.toString()); cell.setLength(0)
+                    if (row.any { it.isNotBlank() }) rows.add(row)
+                    row = ArrayList()
+                    if (c == '\r' && i + 1 < input.length && input[i + 1] == '\n') i++
+                }
+                else -> cell.append(c)
+            }
+            i++
+        }
+        row.add(cell.toString())
+        if (row.any { it.isNotBlank() }) rows.add(row)
+        return rows
     }
 
     private fun channelIdUrl(id: String): String? {
